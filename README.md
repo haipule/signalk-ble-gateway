@@ -16,7 +16,7 @@ The ESP32 forwards raw BLE advertisements. It does not contain Victron logic,
 decryption keys, or Signal K paths. Manufacturer logic runs exclusively in
 server-side consumer plugins.
 
-## Current status: 0.2.2 stable
+## Victron BLE Consumer 0.2.5
 
 The 0.2 release line requires Signal K Server 2.31 or newer and uses the
 official BLE Provider API delivered by PR #2588. The working legacy

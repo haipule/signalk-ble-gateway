@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.5
 
+- Show the existing Victron BLE icon in the Signal K webapp list.
+- Publish Lynx Smart BMS `capacity.consumedCharge` in signed coulombs.
+  The status display continues to show amp-hours.
 - Add an optional secondary battery ID for publishing a BMV or SmartShunt
   auxiliary starter-battery voltage on a standard Signal K battery path.
 - Skip manufacturer records that are not Instant Readout (a leading byte other
