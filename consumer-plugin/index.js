@@ -141,8 +141,13 @@ function measurementDelta(device, decoded) {
     ])
   }
 
+  const consumedPath = `electrical.batteries.${device.id}.capacity.consumedCharge`
+  const publishCharge = decoded.record_type === 0x0a && values.consumed_ah != null
   return {
     updates: [{
+      ...(publishCharge ? { meta: [{ path: consumedPath, value: {
+        units: 'C', description: 'Victron consumed charge since full (negative when discharged)'
+      } }] } : {}),
       source: { label: 'Victron BLE', src: device.id },
       timestamp: new Date().toISOString(),
       values: candidates
@@ -184,10 +189,8 @@ function dcDcConverterCandidates(id, values) {
   ]
 }
 
-// SmartShunt and BMV. Signal K states of charge are ratios, capacity is in
-// joules and charge in coulombs, so the advertised percentage and amp-hours
-// are converted. Consumed Ah is negative by specification, and Signal K's
-// dischargeSinceFull is a positive quantity, hence the sign flip.
+// SmartShunt and BMV. Convert percent to a ratio.
+// The decoder already converted time remaining to seconds.
 function batteryMonitorCandidates(id, values) {
   const base = `electrical.batteries.${id}`
   return [
@@ -245,6 +248,9 @@ function lynxCandidates(id, values) {
     [`${base}.capacity.stateOfCharge`, values.state_of_charge_percent == null
       ? null : Math.round(values.state_of_charge_percent * 10) / 1000],
     [`${base}.capacity.timeRemaining`, values.time_to_go_s],
+    // Match Venus /ConsumedAmphours. Lynx BLE has no /History/LastDischarge.
+    [`${base}.capacity.consumedCharge`, values.consumed_ah == null
+      ? null : Math.round(values.consumed_ah * 3600) || 0],
     [`${base}.temperature`, values.temperature_c == null ? null : values.temperature_c + 273.15]
   ]
 }

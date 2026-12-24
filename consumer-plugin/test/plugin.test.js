@@ -66,6 +66,43 @@ test('status route masks configured keys', () => {
   assert.equal(JSON.stringify(response.body).includes(key), false)
 })
 
+for (const [model, record_type] of [['BMV/SmartShunt', 0x02], ['Lynx', 0x0a]]) {
+  test(`${model} publishes capacity in Signal K units and omits unavailable values`, () => {
+    function capacity(percent, seconds, ah) {
+      const delta = measurementDelta({ id: 'house' }, {
+        record_type,
+        measurements: { state_of_charge_percent: percent, time_to_go_s: seconds, consumed_ah: ah }
+      })
+      const prefix = 'electrical.batteries.house.capacity.'
+      return Object.fromEntries(delta.updates[0].values
+        .filter(({ path }) => path.startsWith(prefix))
+        .map(({ path, value }) => [path.slice(prefix.length), value]))
+    }
+
+    const expected = { stateOfCharge: 0.5, timeRemaining: 5400 }
+    const zero = { stateOfCharge: 0, timeRemaining: 0 }
+    const lynx = record_type === 0x0a
+    const field = lynx ? 'consumedCharge' : 'dischargeSinceFull'
+    expected[field] = lynx ? -3600 : 3600
+    zero[field] = 0
+    assert.deepEqual(capacity(null, null, -42.1), { [field]: lynx ? -151560 : 151560 })
+    assert.deepEqual(capacity(50, 5400, -1), expected)
+    assert.deepEqual(capacity(0, 0, -0), zero)
+    assert.deepEqual(capacity(null, null, null), {})
+    assert.deepEqual(capacity(), {})
+  })
+}
+
+test('preserves the Lynx consumed charge sign and supplies coulomb metadata', () => {
+  const update = measurementDelta({ id: 'lynx' }, {
+    record_type: 0x0a, measurements: { consumed_ah: -75.2 }
+  }).updates[0]
+  const path = 'electrical.batteries.lynx.capacity.consumedCharge'
+  assert.deepEqual(update.values, [{ path, value: -270720 }])
+  assert.equal(update.meta[0].path, path)
+  assert.equal(update.meta[0].value.units, 'C')
+})
+
 test('publishes Lynx measurements on battery paths', () => {
   const delta = measurementDelta({ id: 'house' }, {
     record_type: 0x0a,
