@@ -17,8 +17,8 @@ multiple vessel compartments.
 ## Installation
 
 Install `signalk-victron-ble-consumer` from the Signal K AppStore, then enable
-and configure it under **Server > Plugin Config**. The current stable release
-is `0.2.2` and includes SmartSolar MPPT and Orion Smart DC-DC support. The
+and configure it under **Server > Plugin Config**. Version `0.2.5` includes
+SmartSolar MPPT and Orion Smart DC-DC support. The
 additional specification-based Victron record decoders are explicitly marked
 as untested in the supported-device table below.
 
@@ -27,7 +27,7 @@ To install the released source directly on a Signal K server, use the
 manifest lives there, not at the repository root.
 
 ```sh
-git clone -b v0.2.2 https://github.com/haipule/signalk-ble-gateway.git
+git clone -b v0.2.5 https://github.com/haipule/signalk-ble-gateway.git
 cd ~/.signalk
 npm install /path/to/signalk-ble-gateway/consumer-plugin
 ```
@@ -58,10 +58,16 @@ http://SIGNALK-SERVER:3000/signalk-victron-ble-consumer/
 
 Keys are never returned by the status API or web application.
 
-Lynx Smart BMS voltage, current, state of charge, time remaining, and
+Lynx Smart BMS voltage, current, state of charge, time remaining, consumed charge and
 temperature are published below `electrical.batteries.<id>`. The web
-application additionally shows consumed capacity, BMS error, I/O status, and
+application shows consumed capacity in Ah, BMS error, I/O status, and
 warning/alarm bit fields.
+
+Lynx publishes `electrical.batteries.<id>.capacity.consumedCharge` in coulombs,
+following the signalk-venus-plugin convention for /ConsumedAmphours.
+For example, −75.2 Ah corresponds to −270720 C. Zero is published and
+unavailable readings are omitted. Lynx BLE does not supply the separate
+history value used by Venus for dischargeSinceFull.
 
 Orion XS is published as a charger:
 
