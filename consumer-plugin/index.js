@@ -1,10 +1,22 @@
 'use strict'
 
 const { VictronConsumer } = require('./lib/consumer')
+const { ALARM_REASON_BITS, offReasonText } = require('./lib/victron')
 
 module.exports = function createPlugin(app) {
   let consumer = null
   let listener = null
+  // Last alarm path and bit field per device ID, so notifications are sent
+  // only when an alarm is raised or cleared, not with every advertisement.
+  let alarmState = new Map()
+
+  // True when the server still holds a raised notification on this path, for
+  // example from before a restart. Without getSelfPath nothing is assumed.
+  function activeNotification(path) {
+    if (typeof app.getSelfPath !== 'function') return false
+    const state = app.getSelfPath(path)?.value?.state
+    return state !== undefined && state !== 'normal'
+  }
 
   return {
     id: 'signalk-victron-ble-consumer',
@@ -36,6 +48,20 @@ module.exports = function createPlugin(app) {
                 description: 'Publish BMV/SmartShunt auxiliary voltage as a separate Signal K battery',
                 type: 'string'
               },
+              publishAs: {
+                title: 'DC energy meter: publish as',
+                description: 'Only for a SmartShunt in DC energy meter mode. Signal K has no ' +
+                  'DC-meter group, so its readings stay diagnostic unless you choose the group ' +
+                  'that describes the measured source, for example chargers for a wind generator.',
+                type: 'string',
+                default: '',
+                oneOf: [
+                  { const: '', title: 'Diagnostics only' },
+                  { const: 'chargers', title: 'Charger (electrical.chargers.<id>)' },
+                  { const: 'solar', title: 'Solar (electrical.solar.<id>)' },
+                  { const: 'alternators', title: 'Alternator (electrical.alternators.<id>)' }
+                ]
+              },
               enabled: { title: 'Enabled', type: 'boolean', default: true }
             }
           }
@@ -55,7 +81,12 @@ module.exports = function createPlugin(app) {
       listener = advertisement => {
         const result = consumer.accept(advertisement)
         if (result && !result.state.decode_error && result.state.decoded?.measurements) {
-          app.handleMessage(this.id, measurementDelta(result.device, result.state.decoded))
+          const { device, state: { decoded } } = result
+          app.handleMessage(this.id, measurementDelta(device, decoded))
+          const alarms = alarmDelta(device, decoded, alarmState.get(device.id), activeNotification)
+          if (alarms.state === undefined) alarmState.delete(device.id)
+          else alarmState.set(device.id, alarms.state)
+          if (alarms.delta) app.handleMessage(this.id, alarms.delta)
         }
         const status = consumer.status()
         app.setPluginStatus(
@@ -70,6 +101,7 @@ module.exports = function createPlugin(app) {
       if (listener) listener()
       listener = null
       consumer = null
+      alarmState = new Map()
       app.setPluginStatus('Stopped')
     },
 
@@ -106,10 +138,12 @@ function chargingMode(state) {
 // A record type without an entry here publishes nothing. Falling back to a
 // path builder written for a different device would emit measurements under
 // paths that do not describe the device that sent them.
-// Records 0x09, 0x0b, 0x0c and 0x0d decode but publish nothing: Signal K has
-// no battery-protect, Multi, VE.Bus or DC-meter group, and inventing paths
-// below an unrelated group would misdescribe the device. Their decoded values
-// are visible in the status API and the web application.
+// Records 0x09, 0x0b and 0x0c decode but publish nothing: Signal K has no
+// battery-protect, Multi or VE.Bus group, and inventing paths below an
+// unrelated group would misdescribe the device. Their decoded values are
+// visible in the status API and the web application. Record 0x0d (DC energy
+// meter) has no group either; it publishes only when the user names the group
+// that describes the metered source (device option publishAs).
 const PATH_BUILDERS = {
   0x01: solarChargerCandidates,
   0x02: batteryMonitorCandidates,
@@ -118,13 +152,14 @@ const PATH_BUILDERS = {
   0x05: smartLithiumCandidates,
   0x06: inverterRsCandidates,
   0x0a: lynxCandidates,
+  0x0d: dcEnergyMeterCandidates,
   0x0f: orionCandidates
 }
 
 function measurementDelta(device, decoded) {
   const values = decoded.measurements
   const builder = PATH_BUILDERS[decoded.record_type]
-  const candidates = builder ? builder(device.id, values) : []
+  const candidates = builder ? builder(device.id, values, device) : []
 
   // A BMV/SmartShunt can advertise its auxiliary input as a starter battery
   // voltage. When configured, expose that reading as a separate Signal K
@@ -141,20 +176,122 @@ function measurementDelta(device, decoded) {
     ])
   }
 
+  const published = candidates
+    .filter(([, value]) => value != null)
+    .map(([path, value]) => ({ path, value }))
+  const meta = []
   const consumedPath = `electrical.batteries.${device.id}.capacity.consumedCharge`
-  const publishCharge = decoded.record_type === 0x0a && values.consumed_ah != null
+  if (decoded.record_type === 0x0a && values.consumed_ah != null) {
+    meta.push({ path: consumedPath, value: {
+      units: 'C', description: 'Victron consumed charge since full (negative when discharged)'
+    } })
+  }
+  // `power` is not a schema leaf below batteries or solar. It follows the
+  // signalk-venus-plugin, which publishes Victron /Dc/0/Power as
+  // <group>.<id>.power, so the unit is supplied explicitly.
+  for (const { path } of published) {
+    if (path.endsWith('.power')) {
+      meta.push({ path, value: { units: 'W', description: 'DC power, voltage × current' } })
+    }
+  }
   return {
     updates: [{
-      ...(publishCharge ? { meta: [{ path: consumedPath, value: {
-        units: 'C', description: 'Victron consumed charge since full (negative when discharged)'
-      } }] } : {}),
+      ...(meta.length > 0 ? { meta } : {}),
       source: { label: 'Victron BLE', src: device.id },
       timestamp: new Date().toISOString(),
-      values: candidates
-        .filter(([, value]) => value != null)
-        .map(([path, value]) => ({ path, value }))
+      values: published
     }]
   }
+}
+
+/**
+ * Signal K path below which a record's alarm notifications are published, or
+ * null when the record has no alarm field or is not published at all.
+ */
+function alarmBase(device, decoded) {
+  if (decoded.record_type === 0x02) return `electrical.batteries.${device.id}`
+  if (decoded.record_type === 0x0d && DC_METER_GROUPS.has(device.publishAs)) {
+    return `electrical.${device.publishAs}.${device.id}`
+  }
+  return null
+}
+
+/**
+ * Notifications for the alarm reason bit field of a battery monitor or DC
+ * energy meter, one per alarm as the signalk-venus-plugin does:
+ * notifications.<base>.<alarmName>, for example
+ * notifications.electrical.batteries.house.lowStarterVoltage.
+ *
+ * Only changes are sent. A raised bit sends state `alarm`; a bit that was
+ * raised and is now clear sends `normal`. On the first reading after start
+ * (previous undefined) a clear bit sends `normal` only if isActive reports
+ * that the server still holds a raised notification on that path.
+ *
+ * previous is the state returned for the device's last reading,
+ * { base, bits }. When the notification path changes, for example when a
+ * SmartShunt is switched between battery monitor and DC energy meter mode,
+ * alarms raised on the old path are cleared and the new path is evaluated as
+ * a first reading.
+ *
+ * Returns { state, delta }: the state to pass as previous next time
+ * (undefined when there is nothing to remember) and the delta, or null.
+ */
+function alarmDelta(device, decoded, previous, isActive = () => false) {
+  const base = alarmBase(device, decoded)
+  const bits = decoded.measurements?.alarm_reason
+  // A record of an alarm-carrying type without its alarm field (a truncated
+  // advertisement) changes nothing, not even the remembered path.
+  if (base !== null && bits == null) return { state: previous, delta: null }
+  const label = device.name || device.id
+  const values = []
+  const notify = (path, state, text) => values.push({ path, value: {
+    state,
+    // A cleared notification asks for no visual or sound method.
+    method: state === 'alarm' ? ['visual', 'sound'] : [],
+    message: `${label}: ${text}`
+  } })
+
+  let last = previous
+  if (previous !== undefined && previous.base !== base) {
+    for (const [bit, name, text] of ALARM_REASON_BITS) {
+      if ((previous.bits & bit) !== 0) notify(`notifications.${previous.base}.${name}`, 'normal', text)
+    }
+    last = undefined
+  }
+
+  let state = last
+  if (base !== null) {
+    state = { base, bits }
+    for (const [bit, name, text] of ALARM_REASON_BITS) {
+      const path = `notifications.${base}.${name}`
+      const raised = (bits & bit) !== 0
+      const wasRaised = last === undefined ? isActive(path) : (last.bits & bit) !== 0
+      if (raised && (last === undefined || !wasRaised)) notify(path, 'alarm', text)
+      else if (!raised && wasRaised) notify(path, 'normal', text)
+    }
+  }
+
+  if (values.length === 0) return { state, delta: null }
+  return {
+    state,
+    delta: {
+      updates: [{
+        source: { label: 'Victron BLE', src: device.id },
+        timestamp: new Date().toISOString(),
+        values
+      }]
+    }
+  }
+}
+
+/**
+ * DC power from an advertised voltage and current, or null when either is
+ * unavailable. Rounded to 0.01 W: voltage carries 0.01 V and current at most
+ * 0.001 A resolution, so further digits are only floating-point residue.
+ */
+function dcPower(voltage, current) {
+  if (voltage == null || current == null) return null
+  return Math.round(voltage * current * 100) / 100
 }
 
 // Signal K models solar controllers under electrical.solar, which carries
@@ -165,6 +302,8 @@ function solarChargerCandidates(id, values) {
   return [
     [`${base}.voltage`, values.battery_voltage_v],
     [`${base}.current`, values.battery_charging_current_a],
+    // Battery-side output power; panelPower is the PV input power.
+    [`${base}.power`, dcPower(values.battery_voltage_v, values.battery_charging_current_a)],
     [`${base}.panelPower`, values.solar_power_w],
     [`${base}.yieldToday`, values.yield_today_j],
     [`${base}.loadCurrent`, values.external_device_load_a],
@@ -185,7 +324,8 @@ function dcDcConverterCandidates(id, values) {
     [`${base}.inputVoltage`, values.input_voltage_v],
     [`${base}.chargingMode`, chargingMode(values.state_name)],
     [`${base}.chargerState`, values.state_name],
-    [`${base}.chargerError`, values.error_name]
+    [`${base}.chargerError`, values.error_name],
+    [`${base}.offReason`, offReasonText(values.off_reason)]
   ]
 }
 
@@ -196,6 +336,7 @@ function batteryMonitorCandidates(id, values) {
   return [
     [`${base}.voltage`, values.battery_voltage_v],
     [`${base}.current`, values.battery_current_a],
+    [`${base}.power`, dcPower(values.battery_voltage_v, values.battery_current_a)],
     [`${base}.capacity.stateOfCharge`, values.state_of_charge_percent == null
       ? null : values.state_of_charge_percent / 100],
     [`${base}.capacity.timeRemaining`, values.time_to_go_s],
@@ -207,6 +348,24 @@ function batteryMonitorCandidates(id, values) {
     // The starter and mid-point voltages have no Signal K leaf. They stay in
     // the status API rather than being invented below `voltage`, which the
     // schema defines as a value leaf with only `ripple` beneath it.
+  ]
+}
+
+// Groups a DC energy meter may be published under: each has the dcQualities
+// voltage, current and temperature leaves. Anything else publishes nothing.
+const DC_METER_GROUPS = new Set(['chargers', 'solar', 'alternators'])
+
+// SmartShunt in DC energy meter mode. Published only below the group the user
+// chose for the metered source; the default keeps it diagnostic-only.
+function dcEnergyMeterCandidates(id, values, device = {}) {
+  if (!DC_METER_GROUPS.has(device.publishAs)) return []
+  const base = `electrical.${device.publishAs}.${id}`
+  return [
+    [`${base}.voltage`, values.battery_voltage_v],
+    [`${base}.current`, values.battery_current_a],
+    [`${base}.power`, dcPower(values.battery_voltage_v, values.battery_current_a)],
+    // Aux temperature arrives in kelvin, the Signal K unit.
+    [`${base}.temperature`, values.temperature_k]
   ]
 }
 
@@ -267,8 +426,11 @@ function orionCandidates(id, values) {
     [`${base}.inputCurrent`, values.input_current_a],
     [`${base}.chargingMode`, chargingMode(values.state_name)],
     [`${base}.chargerState`, values.state_name],
-    [`${base}.chargerError`, values.error_name]
+    [`${base}.chargerError`, values.error_name],
+    // Explicit extension like chargerState: the schema has no off-reason leaf.
+    [`${base}.offReason`, offReasonText(values.off_reason)]
   ]
 }
 
 module.exports.measurementDelta = measurementDelta
+module.exports.alarmDelta = alarmDelta

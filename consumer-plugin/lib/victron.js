@@ -152,8 +152,10 @@ function decodeSolarCharger(data) {
     charger_error: chargerErrorName(chargerError),
     battery_voltage_v: valueUnless(batteryVoltage, 0x7fff, value => value * 0.01),
     battery_charging_current_a: valueUnless(batteryCurrent, 0x7fff, value => value * 0.1),
-    // Specification unit is 0.01 kWh; 1 kWh is 3.6e6 J.
-    yield_today_j: valueUnless(yieldToday, 0xffff, value => value * 0.01 * 3600000),
+    // Specification unit is 0.01 kWh = 36000 J. Multiplying by the integer
+    // keeps the result exact; value * 0.01 * 3600000 gives, for example,
+    // 2988000.0000000005 for a raw value of 83.
+    yield_today_j: valueUnless(yieldToday, 0xffff, value => value * 36000),
     solar_power_w: valueUnless(solarPower, 0xffff),
     external_device_load_a: valueUnless(externalLoad, 0x1ff, value => value * 0.1)
   }
@@ -207,6 +209,29 @@ function chargerErrorName(value) {
   if (value === null || value === 0xff) return null
   return CHARGER_ERRORS[value] || `unknown_${value}`
 }
+
+/**
+ * VE_REG_ALARM_REASON bits of the battery monitor and DC energy meter
+ * records, as in the VE.Direct `AR` field. Names follow the Venus OS
+ * /Alarms/<Name> paths in camel case, as the signalk-venus-plugin publishes
+ * them.
+ */
+const ALARM_REASON_BITS = [
+  [0x0001, 'lowVoltage', 'Low voltage'],
+  [0x0002, 'highVoltage', 'High voltage'],
+  [0x0004, 'lowSoc', 'Low state of charge'],
+  [0x0008, 'lowStarterVoltage', 'Low starter voltage'],
+  [0x0010, 'highStarterVoltage', 'High starter voltage'],
+  [0x0020, 'lowTemperature', 'Low temperature'],
+  [0x0040, 'highTemperature', 'High temperature'],
+  [0x0080, 'midVoltage', 'Mid-point voltage'],
+  [0x0100, 'overload', 'Overload'],
+  [0x0200, 'dcRipple', 'DC ripple'],
+  [0x0400, 'lowVAcOut', 'Low AC output voltage'],
+  [0x0800, 'highVAcOut', 'High AC output voltage'],
+  [0x1000, 'shortCircuit', 'Short circuit'],
+  [0x2000, 'bmsLockout', 'BMS lockout']
+]
 
 /**
  * VE_REG_BMV_AUX_INPUT. Selects how the 16-bit aux field of the battery
@@ -580,12 +605,33 @@ function decodeDcDcConverter(data) {
   }
 }
 
+/**
+ * Named VE_REG_DEVICE_OFF_REASON_2 bits. Only bits with a confirmed meaning
+ * are listed; any other set bit stays visible numerically.
+ */
+const OFF_REASON_BITS = [
+  // Confirmed against VictronConnect notification #8 on the observed Orion XS.
+  [0x80, 'engine_shutdown']
+]
+
 function decodeOrionOffReasons(value) {
   if (value === null) return []
-  const reasons = []
-  // Confirmed against VictronConnect notification #8 on the observed Orion XS.
-  if ((value & 0x80) !== 0) reasons.push('engine_shutdown')
-  return reasons
+  return OFF_REASON_BITS.filter(([bit]) => (value & bit) !== 0).map(([, name]) => name)
+}
+
+/**
+ * Off reason as one text value: `none` when no bit is set, otherwise the
+ * named reasons, plus `unknown_0x…` for any set bits without a name, joined
+ * by commas. Null when the field is unavailable.
+ */
+function offReasonText(value) {
+  if (value === null || value === undefined) return null
+  if (value === 0) return 'none'
+  const names = decodeOrionOffReasons(value)
+  const named = OFF_REASON_BITS.reduce((mask, [bit]) => mask | bit, 0)
+  const unnamed = (value & ~named) >>> 0
+  if (unnamed !== 0) names.push(`unknown_0x${unnamed.toString(16).padStart(8, '0')}`)
+  return names.join(',')
 }
 
 /**
@@ -609,6 +655,7 @@ const RECORD_DECODERS = {
 }
 
 module.exports = {
+  ALARM_REASON_BITS,
   decodeAuxInput,
   decodeBatteryMonitor,
   decodeBatteryProtect,
@@ -625,6 +672,7 @@ module.exports = {
   decodeSolarCharger,
   decodeVeBus,
   normalizeKey,
+  offReasonText,
   RECORD_DECODERS,
   RECORD_TYPES,
   VICTRON_COMPANY_ID

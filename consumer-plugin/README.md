@@ -84,6 +84,7 @@ leaves for panel power and daily yield:
 ```text
 electrical.solar.<id>.voltage
 electrical.solar.<id>.current
+electrical.solar.<id>.power
 electrical.solar.<id>.panelPower
 electrical.solar.<id>.yieldToday
 electrical.solar.<id>.loadCurrent
@@ -92,12 +93,34 @@ electrical.solar.<id>.loadCurrent
 Yield is published in joules, the Signal K unit for `yieldToday`. The
 advertisement carries 0.01 kWh units, which the consumer converts.
 
+`power` is the battery-side DC power in watts, published for SmartSolar MPPT
+(`electrical.solar.<id>.power`) and BMV/SmartShunt
+(`electrical.batteries.<id>.power`). The advertisements carry no power field,
+so it is calculated as voltage × current and omitted when either is
+unavailable. It is not a schema leaf below these groups; the path follows the
+signalk-venus-plugin, which publishes Victron `/Dc/0/Power` the same way, and
+the delta supplies `units: "W"` as metadata. For the MPPT, `panelPower` remains
+the advertised PV input power.
+
 Orion Smart DC-DC converters advertise record `0x04`, which carries only
 voltages:
 
 ```text
 electrical.chargers.<id>.voltage
 electrical.chargers.<id>.inputVoltage
+```
+
+A SmartShunt in DC energy meter mode advertises record `0x0D`. Signal K has no
+DC-meter group, so by default its readings stay diagnostic-only. When the meter
+measures a source with a Signal K group, choose that group in the device option
+**DC energy meter: publish as** (`chargers`, `solar` or `alternators`), for
+example `chargers` for a wind generator:
+
+```text
+electrical.<group>.<id>.voltage
+electrical.<group>.<id>.current
+electrical.<group>.<id>.power
+electrical.<group>.<id>.temperature   (aux input in temperature mode)
 ```
 
 For Issue #1 testing, please compare these values with `victron-ble read` and
@@ -129,9 +152,40 @@ defines no leaf for either. They carry the exact VE.Direct names, for example
 precise device state is preserved. A code without a settled meaning is
 published as `unknown_<n>` rather than guessed.
 
-Shutdown reason remains diagnostic-only, visible in the web application and
-the status API. Unknown record types stay visible as raw data and never
-produce guessed measurements.
+Orion XS and Orion Smart DC-DC converters also publish their off reason, an
+explicit extension like `chargerState`:
+
+```text
+electrical.chargers.<id>.offReason
+```
+
+The value is `none` when no reason is set, otherwise the named reasons joined
+by commas, for example `engine_shutdown`. Bits without a confirmed meaning are
+published as `unknown_0x<bits>` rather than guessed. The web application and
+the status API keep showing the raw bit field. Unknown record types stay
+visible as raw data and never produce guessed measurements.
+
+BMV/SmartShunt alarms (the alarm reason bit field of record `0x02`, and of
+`0x0D` when the DC energy meter is published) become Signal K notifications,
+one per alarm, named like the Venus OS `/Alarms/<Name>` paths that the
+signalk-venus-plugin publishes:
+
+```text
+notifications.electrical.batteries.<id>.lowVoltage
+notifications.electrical.batteries.<id>.lowStarterVoltage
+notifications.electrical.batteries.<id>.lowSoc
+...
+```
+
+The full list is `lowVoltage`, `highVoltage`, `lowSoc`, `lowStarterVoltage`,
+`highStarterVoltage`, `lowTemperature`, `highTemperature`, `midVoltage`,
+`overload`, `dcRipple`, `lowVAcOut`, `highVAcOut`, `shortCircuit` and
+`bmsLockout`. A raised alarm sends state `alarm` with method `visual` and
+`sound`; when it clears, `normal` follows. Notifications are sent only when an
+alarm changes, not with every advertisement. After a restart, an alarm the
+server still shows as raised is cleared on the first reading without it. When a
+SmartShunt is switched between battery monitor and DC energy meter mode, its
+alarms on the old path are cleared and raised again on the new one.
 
 ## Records decoded from the specification but not yet tested
 
@@ -147,7 +201,7 @@ layouts. No hardware was available, so their values are unverified.
 0x09  Smart Battery Protect               -> diagnostic only
 0x0B  Multi RS                            -> diagnostic only
 0x0C  VE.Bus                              -> diagnostic only
-0x0D  DC energy meter                     -> diagnostic only
+0x0D  DC energy meter                     -> diagnostic only, or the group set in publishAs
 ```
 
 The battery monitor and DC energy meter records carry a 16-bit auxiliary field
