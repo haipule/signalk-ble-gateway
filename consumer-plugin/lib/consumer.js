@@ -1,6 +1,7 @@
 'use strict'
 
 const { decodeEnvelope } = require('./victron')
+const { ReadingCheck } = require('./reading-check')
 
 // A device counts as online while it keeps producing valid readings. Victron
 // devices advertise about once per second, interleaved with other beacons.
@@ -26,6 +27,7 @@ class VictronConsumer {
     this.now = now
     this.onlineTimeoutMs = onlineTimeoutMs
     this.devices = devices.map(device => ({ ...device, mac: normalizeMac(device.mac) }))
+    this.checks = new Map()
     this.states = new Map()
     this.decodedAt = new Map()
     this.received = 0
@@ -49,6 +51,11 @@ class VictronConsumer {
         this.ignored += 1
         return null
       }
+      if (!this.checks.has(device.id)) {
+        this.checks.set(device.id, new ReadingCheck(device))
+      }
+      const problem = this.checks.get(device.id).inspect(decoded, this.now())
+      if (problem) throw new Error(problem)
       this.decoded += 1
       const state = {
         online: true,

@@ -36,6 +36,37 @@ module.exports = function createPlugin(app) {
                 description: 'Publish BMV/SmartShunt auxiliary voltage as a separate Signal K battery',
                 type: 'string'
               },
+              maxJumpPercent: {
+                title: 'Largest unconfirmed jump (%)',
+                description: 'A battery monitor or solar charger reading that changes by more than ' +
+                  'this share of its field range is published once the next packet confirms it. ' +
+                  'For a battery monitor, 10 % is about 210 A. 0 turns this check off.',
+                type: 'number',
+                minimum: 0,
+                maximum: 100,
+                default: 10
+              },
+              maxCurrentA: {
+                title: 'Largest expected current (A)',
+                description: 'Optional, battery monitor. A higher reading, charging or discharging, is ' +
+                  'published once the next packet confirms it. Leave empty for no check.',
+                type: 'number',
+                minimum: 0
+              },
+              batteryCapacityAh: {
+                title: 'Battery capacity (Ah)',
+                description: 'Optional, battery monitor. Consumed charge above this is published once ' +
+                  'the next packet confirms it. Leave empty for no check.',
+                type: 'number',
+                minimum: 0
+              },
+              maxSolarPowerW: {
+                title: 'Largest expected solar power (W)',
+                description: 'Optional, solar charger. A higher reading is published once the next ' +
+                  'packet confirms it. Leave empty for no check.',
+                type: 'number',
+                minimum: 0
+              },
               enabled: { title: 'Enabled', type: 'boolean', default: true }
             }
           }

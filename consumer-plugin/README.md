@@ -58,6 +58,18 @@ http://SIGNALK-SERVER:3000/signalk-victron-ble-consumer/
 
 Keys are never returned by the status API or web application.
 
+Instant Readout records carry no checksum. Battery monitor and solar charger
+records that look damaged are not published: they count as errors, the reason
+is shown for the device, and the last good reading stays. No reading is refused
+for being too large. A giant jump only has to be confirmed by the next record,
+so it is published one record later; a real giant peak seen in a single record
+is lost. "Largest unconfirmed jump" sets how much current, voltage, power and
+state of charge may change at once, as a percentage of the range the record can
+express (default 10, which is about 210 A for a battery monitor; 0 turns this
+check off). Largest expected current, battery capacity and largest expected
+solar power are optional: a reading that crosses one also has to be confirmed.
+Damage that stays below these settings cannot be told apart from a real change.
+
 Lynx Smart BMS voltage, current, state of charge, time remaining, consumed charge and
 temperature are published below `electrical.batteries.<id>`. The web
 application shows consumed capacity in Ah, BMS error, I/O status, and
