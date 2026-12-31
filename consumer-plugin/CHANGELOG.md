@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Reject damaged battery monitor and solar charger records instead of
+  publishing them. Records carry no checksum, so a damaged packet used to
+  decode into values that look real. The check uses the marker bits of the
+  specification, once a device has shown that it sets them, and holds a giant
+  jump until the next record confirms it. The size of the jump is configurable
+  per device as a percentage of the field range. Optional settings for the
+  largest current, battery capacity and largest solar power are checked the same
+  way. No limit is built in. A real giant jump is published one record later.
+
 ## 0.2.5
 
 - Show the existing Victron BLE icon in the Signal K webapp list.
